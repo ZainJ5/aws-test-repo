@@ -1,0 +1,53 @@
+name: OIDC test
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  deploy-role:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - name: Show the token subject
+        run: |
+          curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" \
+            | jq -r '.value | split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson | .sub'
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Can assume the CDK deploy role
+        run: |
+          A=$(aws sts get-caller-identity --query Account --output text)
+          aws sts assume-role --role-session-name t --query AssumedRoleUser.Arn \
+            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-deploy-role-$A-us-east-1"
+      - name: Cannot do anything else
+        run: |
+          A=$(aws sts get-caller-identity --query Account --output text)
+          if aws sts assume-role --role-session-name t \
+            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-lookup-role-$A-us-east-1" >/dev/null 2>&1; then
+            echo "::error::lookup role should be refused"; exit 1; fi
+          if aws s3 ls >/dev/null 2>&1; then echo "::error::s3 should be refused"; exit 1; fi
+  pr-role:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_PR_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Can read HubStack
+        run: aws cloudformation describe-stacks --stack-name HubStack --query "Stacks[0].StackStatus"
+      - name: Cannot read tables or assume CDK roles
+        run: |
+          A=$(aws sts get-caller-identity --query Account --output text)
+          if aws dynamodb list-tables >/dev/null 2>&1; then echo "::error::tables should be refused"; exit 1; fi
+          if aws sts assume-role --role-session-name t \
+            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-deploy-role-$A-us-east-1" >/dev/null 2>&1; then
+            echo "::error::deploy role should be refused"; exit 1; fi
