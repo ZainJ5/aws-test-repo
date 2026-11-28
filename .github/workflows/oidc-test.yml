@@ -21,18 +21,25 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: us-east-1
           mask-aws-account-id: true
-      - name: Can assume the CDK deploy role
+      - name: Can assume the CDK deploy and file publishing roles
         run: |
           A=$(aws sts get-caller-identity --query Account --output text)
-          aws sts assume-role --role-session-name t --query AssumedRoleUser.Arn \
-            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-deploy-role-$A-us-east-1"
-      - name: Cannot do anything else
+          for kind in deploy file-publishing; do
+            aws sts assume-role --role-session-name oidc-test --query AssumedRoleUser.AssumedRoleId \
+              --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-$kind-role-$A-us-east-1"
+          done
+      - name: Is denied everything else
         run: |
           A=$(aws sts get-caller-identity --query Account --output text)
-          if aws sts assume-role --role-session-name t \
-            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-lookup-role-$A-us-east-1" >/dev/null 2>&1; then
-            echo "::error::lookup role should be refused"; exit 1; fi
-          if aws s3 ls >/dev/null 2>&1; then echo "::error::s3 should be refused"; exit 1; fi
+          denied() {
+            if out=$("$@" 2>&1); then echo "::error::should be denied: $1 $2 $3"; exit 1; fi
+            echo "$out" | grep -q "AccessDenied" || { echo "::error::not an access denial: $out"; exit 1; }
+            echo "denied as expected: $1 $2 $3"
+          }
+          denied aws sts assume-role --role-session-name oidc-test \
+            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-lookup-role-$A-us-east-1"
+          denied aws s3 ls
+          denied aws dynamodb list-tables
   pr-role:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -44,10 +51,16 @@ jobs:
           mask-aws-account-id: true
       - name: Can read HubStack
         run: aws cloudformation describe-stacks --stack-name HubStack --query "Stacks[0].StackStatus"
-      - name: Cannot read tables or assume CDK roles
+      - name: Is denied tables and every CDK role
         run: |
           A=$(aws sts get-caller-identity --query Account --output text)
-          if aws dynamodb list-tables >/dev/null 2>&1; then echo "::error::tables should be refused"; exit 1; fi
-          if aws sts assume-role --role-session-name t \
-            --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-deploy-role-$A-us-east-1" >/dev/null 2>&1; then
-            echo "::error::deploy role should be refused"; exit 1; fi
+          denied() {
+            if out=$("$@" 2>&1); then echo "::error::should be denied: $1 $2 $3"; exit 1; fi
+            echo "$out" | grep -q "AccessDenied" || { echo "::error::not an access denial: $out"; exit 1; }
+            echo "denied as expected: $1 $2 $3"
+          }
+          denied aws dynamodb list-tables
+          for kind in deploy file-publishing lookup; do
+            denied aws sts assume-role --role-session-name oidc-test \
+              --role-arn "arn:aws:iam::$A:role/cdk-hnb659fds-$kind-role-$A-us-east-1"
+          done
